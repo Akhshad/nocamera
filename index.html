@@ -173,9 +173,11 @@
       <div class="item"><h3>Red, green and blue flashes</h3><p>Each flash measures how much of that color the thing sends back, with white in between to catch the camera changing its settings. A phone camera keeps adjusting its own color, so the color comes from how the thing answers each flash, not from what the camera thinks it saw.</p></div>
       <div class="item"><h3>Lightness</h3><p>Where Safari lets the page hold the camera's exposure, dark things read dark. Where it doesn't, the camera brightens whatever it sees, so the hue is right but the color can come out lighter than it is. The numbers below say which one your iPhone does.</p></div>
       <div class="item"><h3>White paper</h3><p>Every reading is measured against white paper read the same way, so white paper comes out white. Set it again if colors look off.</p></div>
+      <div class="item"><h3>Black</h3><p>Some of the screen's light reaches the camera without touching the thing, straight through the glass or off a shiny surface, and it makes colors look pale. Set Black measures that light with something black held up, and takes it out of every color. It needs the camera's exposure held still, so it only works where Safari allows that.</p></div>
     </div>
     <div class="group">
       <button class="link" id="iWhite">Set White Again</button>
+      <button class="link" id="iBlack">Set Black <span style="color:rgba(235,235,245,.6);font-size:15px">if colors look pale</span></button>
       <a class="link" href="paper/">Try Paper Ring, the camera-view version</a>
     </div>
     <p class="foot" id="dbg"></p>
@@ -208,6 +210,7 @@
 
   let state = 'intro', stream = null, track = null;
   let white = store.get('glow.white', null), colors = store.get('glow.colors', []), last = store.get('glow.last', null);
+  let black = store.get('glow.black', null), settingBlack = false;
   let settingWhite = !white, phase = 0, tPhase = 0, frames = [], scanStart = 0;
   let coverSince = 0, armed = true, coolUntil = 0, lastS = null, dbgText = '', moved = false, locked = false;
 
@@ -229,10 +232,11 @@
     state = 'watch'; document.body.classList.remove('scanning'); glow.style.opacity = 1;
     setBg(last ? last.hex : '#e5e5ea');
     if (settingWhite) say('First, white paper', 'Hold a sheet of plain white paper against the top of the screen, so every color can be measured against it.');
+    else if (settingBlack) say('Now something black', 'Hold something black and matte, like a black T-shirt or sock, against the top of the screen. Then tap the screen to scan.');
     else if (last) say('Hold up the next thing', '');
     else say('Hold something against the top of the screen', 'Cover the front camera, right where it glows.');
-    $('readout').hidden = !last || settingWhite;
-    if (last && !settingWhite) { $('hex').textContent = last.hex; $('meta').textContent = String(last.n).padStart(4, '0') + ' · ' + new Date(last.t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }); }
+    $('readout').hidden = !last || settingWhite || settingBlack;
+    if (last && !settingWhite && !settingBlack) { $('hex').textContent = last.hex; $('meta').textContent = String(last.n).padStart(4, '0') + ' · ' + new Date(last.t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }); }
   }
   function renderColors() {
     const g = $('cgrid'); g.innerHTML = '';
@@ -311,7 +315,7 @@
     if (!covered && s.detail > 0.02) armed = true;
     if (covered) { if (!coverSince) coverSince = now; } else coverSince = 0;
     if (covered && armed && now > coolUntil && now - coverSince > 650) scan();
-    if (covered && armed) { if (!settingWhite) say('Hold still', ''); }
+    if (covered && armed) { if (!settingWhite && !settingBlack) say('Hold still', ''); }
     else if (covered && !armed) say('Take it away, then hold up the next thing', '');
   }
 
@@ -360,21 +364,45 @@
     const drift = (Math.max(...W) - Math.min(...W)) / Math.max(sW, 1e-6);
     // how strongly it answers each color, against the white flashes on either side of it
     const n = [s[1] / ((s[0] + s[2]) / 2), s[3] / ((s[2] + s[4]) / 2), s[5] / ((s[4] + s[6]) / 2)];
-    dbgText = dbgText.split(' || ')[0] + ' || last scan: white ' + sW.toFixed(4) + ', r/g/b ' + n.map(x => x.toFixed(3)).join(' / ') + ', drift ' + Math.round(drift * 100) + '%' + (locked ? ', exposure locked' : ', exposure not locked');
-    if (sW < 0.004) return fail('Nothing came back', 'Hold it against the top of the screen, over the camera. Very dark things can’t be read.');
+    dbgText = dbgText.split(' || ')[0] + ' || black ' + (black ? 'set, level ' + (black.sW / (white ? white.sW : 1)).toFixed(2) : 'not set') + ' || last scan: white ' + sW.toFixed(4) + ', r/g/b ' + n.map(x => x.toFixed(3)).join(' / ') + ', drift ' + Math.round(drift * 100) + '%' + (locked ? ', exposure locked' : ', exposure not locked');
+    if (sW < 0.004 && !settingBlack) return fail('Nothing came back', 'Hold it against the top of the screen, over the camera. Very dark things can’t be read.');
     if (moved || (locked && drift > 0.4)) return fail('It moved', 'Hold it still against the screen through all the flashes.');
     if (settingWhite) {
       const sum = n[0] + n[1] + n[2];
       if (n.some(x => x < 0.04 || x > 0.95) || sum < 0.5 || sum > 1.8) return fail('That white didn’t take', 'Use plain white paper, held flat over the camera.');
       white = { n, sW }; store.set('glow.white', white); settingWhite = false;
+      black = null; store.set('glow.black', null);    // a new white means the old black no longer matches it
       lockCamera();
       coolUntil = performance.now() + 1500;
       hud('White Set'); idle(); say('White is set', 'Every color is now measured against it. Hold up anything.');
       return;
     }
+    if (settingBlack) {
+      settingBlack = false; coolUntil = performance.now() + 1500;
+      // with the exposure held, black comes back far dimmer than white. If it comes back nearly as bright, the camera
+      // brightened it to match, and the stray light can't be told apart from the thing, so it isn't used.
+      const level = sW / white.sW;
+      if (level > 0.5) {
+        black = null; store.set('glow.black', null); idle();
+        say('Set Black can’t work on this iPhone', 'The camera brightened the black thing to match the white paper, so stray light can’t be measured here. Matte things will still read truest.');
+        return;
+      }
+      black = { n, sW }; store.set('glow.black', black);
+      hud('Black Set'); idle(); say('Black is set', 'Stray light is now taken out of every color. Hold up anything.');
+      return;
+    }
+    // Stray light: some of the screen's light reaches the camera without touching the thing (straight through the
+    // glass, or off a shiny surface), and it washes every color out. The black scan shows how much there is and what
+    // it looks like; take that share out of both this scan and the white paper's.
+    const unmix = (nn, ss) => {
+      if (!black) return { n: nn, sW: ss };
+      const f = Math.min(0.85, Math.max(0, black.sW / ss));
+      return { n: nn.map((x, i) => Math.max(0, (x - f * black.n[i]) / (1 - f))), sW: ss * (1 - f) };
+    };
+    const O = unmix(n, sW), P = unmix(white.n, white.sW);
     // how strongly it answers each flash, against white paper: that's its color, in the screen's own red, green and blue
-    const L = sW / white.sW;
-    let lin = n.map((x, i) => x / white.n[i] * L);
+    const L = O.sW / P.sW;
+    let lin = O.n.map((x, i) => x / Math.max(P.n[i], 1e-6) * L);
     const top = Math.max(...lin); if (top > 1) lin = lin.map(v => v / top);
     const hex = hexOf(lin);
     const entry = { hex, t: Date.now(), n: (last ? last.n : 0) + 1 };
@@ -401,7 +429,12 @@
   $('bColors').onclick = () => { renderColors(); $('colors').classList.add('show'); };
   $('bInfo').onclick = () => { $('dbg').textContent = dbgText + (lastS ? ' || now: detail ' + lastS.detail.toFixed(4) + ', bright ' + lastS.bright.toFixed(3) : ''); $('info').classList.add('show'); };
   $('cClear').onclick = () => { colors = []; store.set('glow.colors', colors); renderColors(); };
-  $('iWhite').onclick = () => { settingWhite = true; $('info').classList.remove('show'); if (state === 'watch') idle(); };
+  $('iWhite').onclick = () => { settingWhite = true; settingBlack = false; $('info').classList.remove('show'); if (state === 'watch') idle(); };
+  $('iBlack').onclick = () => {
+    $('info').classList.remove('show');
+    if (!white) { settingWhite = true; } else settingBlack = true;
+    armed = true; if (state === 'watch') idle();
+  };
   document.querySelectorAll('.sheet').forEach(sh => {
     sh.addEventListener('click', e => { if (e.target === sh || e.target.hasAttribute('data-close')) sh.classList.remove('show'); });
   });
