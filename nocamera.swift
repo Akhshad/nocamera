@@ -773,8 +773,18 @@ func finishScan() {
   let d = (max(w.0 - b.0, 0), max(w.1 - b.1, 0), max(w.2 - b.2, 0))
   let drift = abs(w1.1 - w2.1) / max(w.1 - b.1, 1e-6)          // the object moved if the two whites disagree
   if debug { out(String(format: "    brightness %.0f%%, headroom %.2f, room %.1f, white %.1f / %.1f, black %.1f, bounced X %.1f Y %.1f Z %.1f, drift %.0f%%, found by %@", setting * 100, edr, room, w1.1, w2.1, b.1, d.0, d.1, d.2, drift * 100, byKey ? "space" : "\(lockKind)")) }
-  if d.1 < ref.1 * 0.07 {
-    room = -1                      // nothing was there after all, so learn the room again from the lit page
+  if settingWhite {
+    // A white is judged on its own terms, not against the old white (which may be another Mac's, and far brighter
+    // or dimmer than this one's sensor reads). It has to be bright, still, and close to neutral, as paper is;
+    // otherwise it isn't saved, because a bad white throws off every color after it.
+    let xy = d.0 / max(d.1, 1e-6), zy = d.2 / max(d.1, 1e-6)
+    if d.1 < 40 || drift > 0.12 || xy < 0.75 || xy > 1.3 || zy < 0.8 || zy > 1.4 {
+      room = -1; backToWatching(cool: 1.2); sfx.play("fail")
+      note("That white didn't take", sub: "Press plain white paper flat on the glass, right where it glows, and hold it still."); return
+    }
+  }
+  if !settingWhite && d.1 < ref.1 * 0.07 {
+    room = -1                     // nothing was there after all, so learn the room again from the lit page
     if lockKind == .probe && !byKey { probeCalibrated = true; probeDeltas = [probeLast * 1.2] }    // a probe that found "something" here shows what an empty probe looks like
     backToWatching(cool: 1.2); sfx.play("fail")
     if setting >= 0 && setting < 0.45 {
